@@ -312,30 +312,55 @@ if(needMenu)save('menu');
 /* メニューの種目は、IDが違っても同じ名前の記録とつなげる（取り込んだ記録など） */
 const nameKey=ex=>{const e=st.menu.find(x=>x.id===ex);return e?norm(e.name):null};
 const same=(it,ex,nk)=>it.ex===ex||(nk!=null&&norm(it.name)===nk);
-function prevFor(ex,s){let b=null;const nk=nameKey(ex);for(const o of Object.values(st.sessions)){if(o.id===s.id||o.date>s.date)continue;const it=o.items.find(x=>same(x,ex,nk)&&x.sets.some(ok));if(it&&(!b||o.date>b.o.date||(o.date===b.o.date&&o.t>b.o.t)))b={o,it}}return b}
+function prevFor(ex,s,eligible=it=>it.sets.some(ok)){let b=null;const nk=nameKey(ex);for(const o of Object.values(st.sessions)){if(o.id===s.id||o.date>s.date)continue;const it=o.items.find(x=>same(x,ex,nk)&&eligible(x));if(it&&(!b||o.date>b.o.date||(o.date===b.o.date&&o.t>b.o.t)))b={o,it}}return b}
 const menuOf=it=>st.menu.find(e=>e.id===it.ex)||st.menu.find(e=>norm(e.name)===norm(it.name));
-/* 前回以前で、そのタグ（m=MAIN, x=MAX）のセットに重さが入っている一番新しい記録 */
-function lastTagged(ex,s,tag){const nk=nameKey(ex);let b=null;for(const o of Object.values(st.sessions)){if(o.id===s.id||o.date>s.date)continue;const it=o.items.find(x=>same(x,ex,nk));if(!it)continue;const xs=it.sets.filter(x=>x.g===tag&&x.w!=null);if(!xs.length)continue;if(!b||o.date>b.o.date||(o.date===b.o.date&&o.t>b.o.t))b={o,xs}}return b}
-const rnd=(v,inc)=>Math.max(0,Math.round(v/inc)*inc);
-/* 前回の推定1RM（Epley）から UP2本→MAIN1本→DOWN1本 を提案 */
-function planFor(it,s){if(it.kind!=='wr')return null;const p=prevFor(it.ex,s);if(!p)return null;const ss=p.it.sets.filter(work);if(!ss.length)return null;
-  const rm=Math.max(...ss.map(x=>x.r===1?(x.w||0):(x.w||0)*(1+x.r/30)));if(!(rm>0))return null;
-  const c=st.cfg,inc=s.day==='home'?c.incH:c.inc,R=c.reps,me=menuOf(it);
-  /* ダブルプログレッション：前回のMAINが全セット目標回数できたら＋1刻み、できなければ同じ重さ。MAINの記録がなければ推定1RMから逆算 */
-  let m,why;const pm=lastTagged(it.ex,s,'m');
-  if(pm){const W=Math.max(...pm.xs.map(x=>x.w)),done=pm.xs.every(x=>(x.r||0)>=R);m=done?W+inc:W;why=done?`前回MAIN ${fmt(W)}kgで${R}回達成 → +${fmt(inc)}kg`:`前回MAIN ${fmt(W)}kgは${R}回に届かず → 同じ重さ`}
-  else{m=rnd(rm/(1+R/30),inc);why=`前回の推定1RM ${fmt(rm)}kg から計算`}
-  if(me&&me.ps==='1')return{rm,rows:[{w:m,r:R,g:'m'}]};
-  const rows=[];if(c.upN>=1)rows.push({w:rnd(m*.5,inc),r:c.upR,g:'u'});if(c.upN>=2)rows.push({w:rnd(m*.75,inc),r:Math.min(5,c.upR),g:'u'});
-  for(let k=0;k<c.mainN;k++)rows.push({w:m,r:R,g:'m'});
-  /* MAX：ギリギリ1回できる重さ。前回1〜2回でできた重さがあれば＋1刻みまで、なければ推定1RMの95%（安全側） */
-  if(me&&me.ps==='max'){const px=lastTagged(it.ex,s,'x');let mx;
-    if(px){const x=px.xs[0];mx=(x.r||0)>=1?x.w+inc:x.w}
-    else{const sg=ss.filter(x=>x.r<=2).map(x=>x.w||0);mx=Math.floor(rm*(sg.length?1:.95)/inc+1e-9)*inc;if(sg.length)mx=Math.min(mx,Math.max(...sg)+inc)}
-    rows.push({w:Math.max(inc,mx,m+inc),r:1,g:'x'})}
-  rows.push({w:rnd(m*.8,inc),r:c.downR,g:'d'});
-  return{rm,rows,why}}
-const hints=(it,s)=>{const pl=planFor(it,s);if(pl)return pl.rows;const p=prevFor(it.ex,s);return p?p.it.sets.filter(ok):[]};
+const estimated1RM=x=>x.r===1?(x.w||0):(x.w||0)*(1+x.r/30);
+const rmSet=x=>x.w>0&&x.r>0&&x.g!=='u'&&x.g!=='d';
+const floorWeight=(w,inc)=>Math.floor(w/inc+1e-9)*inc;
+const weightForReps=(rm,reps)=>reps===1?rm:rm/(1+reps/30);
+
+function planFor(it,s){
+  if(it.kind!=='wr')return null;
+  const previous=prevFor(it.ex,s,item=>item.kind==='wr'&&!item.skip&&item.sets.some(rmSet));
+  if(!previous)return null;
+  const rm=Math.max(...previous.it.sets.filter(rmSet).map(estimated1RM));
+  const c=st.cfg,inc=s.day==='home'?c.incH:c.inc,me=menuOf(it);
+  const main=floorWeight(weightForReps(rm,c.reps),inc);
+  if(main<=0)return null;
+
+  const rows=[];
+  if(me?.ps!=='1'){
+    const warmups=[{w:floorWeight(main*.5,inc),r:c.upR,g:'u'},
+      {w:floorWeight(main*.75,inc),r:Math.min(5,c.upR),g:'u'}];
+    rows.push(...warmups.slice(0,c.upN).filter((row,index)=>row.w>0&&(index===0||row.w!==warmups[index-1].w)));
+  }
+  const mainCount=me?.ps==='1'?1:c.mainN;
+  for(let i=0;i<mainCount;i++)rows.push({w:main,r:c.reps,g:'m'});
+  if(me?.ps==='max'){
+    const max=floorWeight(rm*.95,inc);
+    if(max>main)rows.push({w:max,r:1,g:'x'});
+  }
+  if(me?.ps!=='1'){
+    const down=floorWeight(Math.min(main*.8,weightForReps(rm,c.downR)),inc);
+    if(down>0)rows.push({w:down,r:c.downR,g:'d'});
+  }
+  const nextWeight=main+inc;
+  const requiredRM=estimated1RM({w:nextWeight,r:c.reps});
+  const nextReps=Math.ceil(30*(requiredRM/main-1)-1e-9);
+  const increase=c.reps>1&&nextReps<=20
+    ? `。次の${fmt(nextWeight)}kgを提案する目安は${fmt(main)}kgで${nextReps}回`
+    : '';
+  const why=`前回 ${md(previous.o.date)} の推定1RM ${fmt(rm)}kg → ${c.reps}回の目安 ${fmt(main)}kg${increase}`;
+  return {rows,why};
+}
+function suggestedSet(it,j,plan,previousSets){
+  const tag=it.sets[j].g;
+  if(plan&&tag){
+    const index=it.sets.slice(0,j).filter(set=>set.g===tag).length;
+    return plan.rows.filter(row=>row.g===tag)[index];
+  }
+  return previousSets[j]||previousSets[previousSets.length-1];
+}
 const tagged=(it,pl)=>pl&&it.sets.length===pl.rows.length&&it.sets.every((x,j)=>x.g===pl.rows[j].g);
 function newItem(e,s){const it={ex:e.id,name:e.name,kind:e.kind||'wr',skip:false,sets:[]},pl=planFor(it,s);
   if(pl)it.sets=pl.rows.map(x=>({...blank(),g:x.g}));else{const p=prevFor(e.id,s),n=p?p.it.sets.filter(ok).length:1;it.sets=Array.from({length:Math.max(1,n)},blank)}return it}
@@ -360,8 +385,8 @@ function vStart(){
 }
 function card(s,it,i){
   if(it.skip)return `<article class="ex skip" data-i="${i}"><h3>${esc(it.name)}</h3><span>今日はやらない</span><button class="sm" data-act="unskip">やる</button></article>`;
-  const p=prevFor(it.ex,s),pa=p?p.it.sets.filter(ok):[],K=KINDS[it.kind],pl=planFor(it,s),hs=pl?pl.rows:pa;
-  const row=(x,j)=>{const h=hs[j]||hs[hs.length-1]||{};
+  const p=prevFor(it.ex,s),pa=p?p.it.sets.filter(ok):[],K=KINDS[it.kind],pl=planFor(it,s);
+  const row=(x,j)=>{const h=suggestedSet(it,j,pl,pa)||{};
     return `<div class="set k-${it.kind}${x.d?' on':''}" data-j="${j}">${it.kind==='c'?'':x.g?`<span class="no tg">${TAGS[x.g]}</span>`:`<span class="no">${j+1}</span>`}${K.f.map(f=>`<input data-f="${f}" inputmode="decimal" value="${fmt(x[f])}" placeholder="${h[f]!=null?fmt(h[f]):'0'}" aria-label="${j+1}つ目の${LBL[f]}"><span class="u">${unit(f,it.kind)}</span>`).join('')}<button class="ck" data-act="done" aria-label="${j+1}つ目を完了">✓</button><button class="x" data-act="del" aria-label="${j+1}つ目を削除">×</button></div>`};
   return `<article class="ex" data-i="${i}"><div class="exh"><h3>${esc(it.name)}</h3><button class="sm" data-act="skip">今日はやらない</button></div>${(()=>{const me=menuOf(it);return me?`<input class="memo" data-memo="${esc(me.id)}" value="${esc(me.memo)}" maxlength="80" placeholder="設定メモ（バーの高さ・シート位置など）" aria-label="${esc(it.name)}の設定メモ">`:""})()}
   <p class="prev">${p?'前回 '+md(p.o.date)+'　'+pa.map(x=>`<b>${ptxt(it.kind,x)}</b>`).join('・'):'はじめての種目'}</p>
@@ -412,7 +437,7 @@ const vHist=()=>{const l=Object.values(st.sessions).filter(has).sort(byDate);ret
 
 const MET={wr:[['e1','推定1RM','kg'],['max','最大重量','kg'],['vol','ボリューム','kg']],r:[['top','最高回数','回'],['sum','合計回数','回']],t:[['top','最長','秒'],['sum','合計','秒']],c:[['min','時間','分'],['km','距離','km']]};
 function val(ss,m){switch(m){
-  case 'e1':return Math.max(...ss.map(x=>x.r===1?(x.w||0):(x.w||0)*(1+x.r/30)));
+  case 'e1':return Math.max(...ss.map(estimated1RM));
   case 'max':return Math.max(...ss.map(x=>x.w||0));
   case 'vol':return ss.reduce((a,x)=>a+(x.w||0)*x.r,0);
   case 'top':return Math.max(...ss.map(x=>x.r||0));
@@ -475,7 +500,7 @@ const kopts=v=>Object.keys(KINDS).map(k=>`<option value="${k}"${k===v?' selected
 function vMenu(){
   return `<h2 class="vt">メニュー</h2><p class="lead">日ごとに最初から並ぶ種目です。「毎回」の種目はジムの日（PUSH・PULL・LEGS・フリー）の最後に入ります。ワークアウト中の追加・スキップはその日だけに反映されます。</p>
   <label class="goal">週の目標回数<input id="goal" inputmode="numeric" value="${st.goal}"></label>
-  <section class="cfg"><h3>重量の提案</h3><p class="lead">前回の推定1RMから、UP → MAIN → DOWN 1本 を提案します。「+MAX」の種目（BIG3）は、MAINのあとにギリギリ1回できる重さのMAXセットが入ります。MAINを全セット目標回数できたら、次回は1刻み重くなります（届かなければ同じ重さ）。MAXも成功したら次回＋1刻みです。</p>
+  <section class="cfg"><h3>重量の提案</h3><p class="lead">前回の実績から推定1RMを求め、目標回数に合うMAINの重量を提案します。UPとDOWNは推定から外します。前回より重い重量で目標回数をこなせる計算になれば、提案の重量が上がります。</p>
   <label class="goal">MAINの目標回数<input id="c-reps" inputmode="numeric" value="${st.cfg.reps}"></label>
   <label class="goal">ジムの重量の刻み（kg）<input id="c-inc" inputmode="decimal" value="${fmt(st.cfg.inc)}"></label>
   <label class="goal">UPのセット数（0〜2）<input id="c-upN" inputmode="numeric" value="${st.cfg.upN}"></label>
@@ -483,7 +508,7 @@ function vMenu(){
   <label class="goal">MAINのセット数<input id="c-mainN" inputmode="numeric" value="${st.cfg.mainN}"></label>
   <label class="goal">DOWNの回数<input id="c-downR" inputmode="numeric" value="${st.cfg.downR}"></label>
   <label class="goal">家ダンベルの刻み（kg）<input id="c-incH" inputmode="decimal" value="${fmt(st.cfg.incH)}"></label>
-  <p class="sample">提案の形は、メニューの各種目の右側で「標準／+MAX／1本（MAINだけ）」から選べます。MAX＝前回1〜2回でできた重さ＋1刻み（なければ推定1RMの95%）×1回。MAIN＝推定1RM ÷ (1＋目標回数÷30)。UP＝MAINの50%×UPの回数（2本にすると2本目は75%×5回まで）、DOWN＝MAINの80%×DOWNの回数。どれも刻みに丸めます。</p></section>
+  <p class="sample">提案の形は、メニューの各種目の右側で「標準／+MAX／1本（MAINだけ）」から選べます。MAINは推定1RMから目標回数の重量を逆算し、使える重量の刻みに切り下げます。「+MAX」は推定1RMの95%で1回を提案します（MAINより重い場合）。UPはMAINの50%と75%、DOWNはMAINの80%以下が目安です。</p></section>
   ${GROUPS.map(d=>`<section class="grp" style="${dv(d)}"><h3><span class="chip">${DAYS[d].n}</span>${DAYS[d].j}</h3>${st.menu.filter(e=>e.day===d).map(e=>`<div class="mrow"><input data-mid="${esc(e.id)}" value="${esc(e.name)}" maxlength="40" aria-label="種目名"><select data-mday="${esc(e.id)}" aria-label="分類">${dopts(e.day)}</select><select data-mkind="${esc(e.id)}" aria-label="入力タイプ">${kopts(e.kind)}</select>${e.kind==='wr'?`<select data-mps="${esc(e.id)}" aria-label="提案のセット数"><option value="std"${e.ps==='std'?' selected':''}>標準</option><option value="max"${e.ps==='max'?' selected':''}>+MAX</option><option value="1"${e.ps==='1'?' selected':''}>1本</option></select>`:'<span></span>'}${askM===e.id?`<button class="sm red" data-act="mdel-yes" data-id="${esc(e.id)}">削除</button>`:`<button class="x" data-act="mdel" data-id="${esc(e.id)}" aria-label="${esc(e.name)}を削除">×</button>`}</div>`).join('')||'<p class="empty">なし</p>'}</section>`).join('')}
   <p class="sample">メニューから消しても、過去の記録とグラフは残ります。</p>
   <form id="madd" class="add"><input id="mname" placeholder="種目名を追加" maxlength="40" aria-label="追加する種目名"><select id="mday" aria-label="分類">${dopts('push')}</select><select id="mkind" aria-label="入力タイプ">${kopts('wr')}</select><button class="pri">追加</button></form>
@@ -577,7 +602,7 @@ document.addEventListener('click',e=>{
     case 'add':{const l=it.sets[it.sets.length-1];it.sets.push(l?{...l,d:false,g:null}:blank());upd();break}
     case 'plan':{const pl=planFor(it,s);if(pl){it.sets=pl.rows.map(x=>({...blank(),g:x.g}));upd()}break}
     case 'same':{const p=prevFor(it.ex,s);if(p){it.sets=p.it.sets.filter(ok).map(x=>({...fset(x),d:false}));upd()}break}
-    case 'done':{const x=it.sets[j];if(!x.d){const pa=hints(it,s),h=pa[j]||pa[pa.length-1];
+    case 'done':{const x=it.sets[j];if(!x.d){const p=prevFor(it.ex,s),h=suggestedSet(it,j,planFor(it,s),p?p.it.sets.filter(ok):[]);
         if(h)for(const f of KINDS[it.kind].f)if(x[f]==null)x[f]=h[f];
         if(!ok(x)){const need=it.kind==='c'?'m':'r';return sr.querySelector(`[data-f=${need}]`).focus()}}
       x.d=!x.d;upd();break}
