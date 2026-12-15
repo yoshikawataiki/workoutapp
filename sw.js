@@ -1,5 +1,5 @@
 // オフラインでも開けるようにするためのキャッシュ（記録データはlocalStorageにあり、ここでは扱わない）
-const CACHE = 'ppl-v1';
+const CACHE = 'ppl-v2';
 const CORE = ['./', './index.html', './manifest.json', './apple-touch-icon.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
